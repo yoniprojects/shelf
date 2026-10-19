@@ -490,6 +490,10 @@ body.quote-mode .tap-zone{pointer-events:none !important;}
         <label>Top/bottom page turns</label>
         <div class="switch" id="tapLayoutSwitch"><i></i></div>
       </div>
+      <div class="seg" id="tapFwdSeg" style="margin-top:8px;">
+        <button data-f="top">Top = forward</button>
+        <button data-f="bottom">Bottom = forward</button>
+      </div>
     </div>
 
     <div class="setting-group">
@@ -598,7 +602,7 @@ function saveJSON(key, val){
 
 const DEFAULT_SETTINGS = {
   theme:'paper', font:'literata', fontSize:18, lineHeight:1.7, letterSpacing:0, paraSpacing:1,
-  viewMode:'page', percentVisible:true, statusMode:1, rulerOn:false, rulerPos:0.42, wpm:230, tapLayout:'sides',
+  viewMode:'page', percentVisible:true, statusMode:1, rulerOn:false, rulerPos:0.42, wpm:230, tapLayout:'sides', tapForward:'bottom',
   custom:{ image:null, color:'#1a1a1a', opacity:0.35, textColor:'#2a241c' },
   activeCustomThemeId:null
 };
@@ -1986,10 +1990,17 @@ $('#tapRight').addEventListener('click', ()=>{ if(!suppressTapClick) turnPage('l
 // "top/bottom" layout: on either edge strip, the bottom 70% turns forward and the
 // top 30% goes back — direction is absolute (not affected by RTL), since it's driven
 // by vertical position rather than which side of the screen was tapped.
-$('#tapLeftBottom').addEventListener('click', ()=>{ if(!suppressTapClick) turnPageAbs(true); });
-$('#tapRightBottom').addEventListener('click', ()=>{ if(!suppressTapClick) turnPageAbs(true); });
-$('#tapLeftTop').addEventListener('click', ()=>{ if(!suppressTapClick) turnPageAbs(false); });
-$('#tapRightTop').addEventListener('click', ()=>{ if(!suppressTapClick) turnPageAbs(false); });
+// Which strip goes forward depends on settings.tapForward ('bottom' or 'top'); the
+// forward strip is always the larger one (70% of the height vs 30% for back).
+function topBottomTap(isTopStrip){
+  if(suppressTapClick) return;
+  const forwardIsTop = settings.tapForward === 'top';
+  turnPageAbs(isTopStrip === forwardIsTop);
+}
+$('#tapLeftBottom').addEventListener('click', ()=>topBottomTap(false));
+$('#tapRightBottom').addEventListener('click', ()=>topBottomTap(false));
+$('#tapLeftTop').addEventListener('click', ()=>topBottomTap(true));
+$('#tapRightTop').addEventListener('click', ()=>topBottomTap(true));
 
 function updateTapZoneLayout(){
   // note: .tap-zone.top / .tap-zone.bottom carry "display:none" in the stylesheet,
@@ -2002,6 +2013,9 @@ function updateTapZoneLayout(){
   $('#tapLeftBottom').style.display = topBottom ? 'block' : 'none';
   $('#tapRightTop').style.display = topBottom ? 'block' : 'none';
   $('#tapRightBottom').style.display = topBottom ? 'block' : 'none';
+  const fwdTop = settings.tapForward === 'top';
+  ['#tapLeftTop','#tapRightTop'].forEach(id=>{ $(id).style.height = fwdTop ? '70%' : '30%'; });
+  ['#tapLeftBottom','#tapRightBottom'].forEach(id=>{ $(id).style.height = fwdTop ? '30%' : '70%'; });
 }
 
 // Shared touch handlers, attached both to the outer pane (for the tap-zone strips and any
@@ -2538,6 +2552,12 @@ bindRange('#letterRange','letterSpacing', v=>v.toFixed(1));
 bindRange('#paraRange','paraSpacing', v=>v.toFixed(1));
 bindRange('#wpmRange','wpm', v=>Math.round(v), updateBottomBar, false);
 
+$('#tapFwdSeg').addEventListener('click', e=>{
+  const btn = e.target.closest('button'); if(!btn) return;
+  settings.tapForward = btn.dataset.f === 'top' ? 'top' : 'bottom';
+  persistSettings();
+  refreshSettingsUI();
+});
 $('#tapLayoutSwitch').addEventListener('click', ()=>{
   settings.tapLayout = (settings.tapLayout === 'topBottom') ? 'sides' : 'topBottom';
   persistSettings();
@@ -2684,6 +2704,8 @@ function refreshSettingsUI(){
   $('#wpmRange').value = settings.wpm; $('#wpmVal').textContent = Math.round(settings.wpm);
   updateViewModeUI();
   $('#tapLayoutSwitch').classList.toggle('on', settings.tapLayout === 'topBottom');
+  $('#tapFwdSeg').style.display = settings.tapLayout === 'topBottom' ? '' : 'none';
+  document.querySelectorAll('#tapFwdSeg button').forEach(b=>b.classList.toggle('active', b.dataset.f===(settings.tapForward==='top'?'top':'bottom')));
   updateTapZoneLayout();
 
   const c = settings.custom || {};
@@ -3161,6 +3183,24 @@ function saveProgress(){
 }
 const saveProgressDebounced = debounce(saveProgress, 400);
 
+// Save immediately when the page is hidden/closed/backgrounded (switching apps,
+// locking the phone, closing the tab). Without this, a page turn made in the
+// last second or so before leaving could be lost, since saves are debounced.
+function flushProgress(){
+  if(!book) return;
+  try{
+    const cfi = book.currentCfi || book.savedCfi || null;
+    if(!cfi) return;
+    const pct = currentPercent();
+    persistProgressCloudNow(book.id, { cfi, percent: pct });
+    if (book.trackerItem && book.trackerItem.source === 'book'){
+      syncPercentToMainSiteNow(book.trackerItem.id, Math.round(pct*100));
+    }
+  }catch(e){}
+}
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'hidden') flushProgress(); });
+window.addEventListener('pagehide', flushProgress);
+
 /* ============================================================
    Tracker modals: move-to-reading / complete book
    ============================================================ */
@@ -3403,4 +3443,5 @@ booksReadyPromise.then(refreshMatches);
 })();
 </script>
 </body>
+</html>
 </html>
