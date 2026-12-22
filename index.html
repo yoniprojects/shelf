@@ -544,11 +544,12 @@ const TAB_SUBTITLES = {
 
 function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,8); }
 /* ---------------- borrowed-book due dates ---------------- */
-function todayISO(){ return new Date().toISOString().slice(0,10); }
+function localISO(d){ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; }
+function todayISO(){ return localISO(new Date()); }
 function addDaysISO(iso, days){
   const d = new Date((iso||todayISO())+"T00:00:00");
   d.setDate(d.getDate()+days);
-  return d.toISOString().slice(0,10);
+  return localISO(d);
 }
 // Yoni's profile is stored under the legacy id "shared"; Tom's is "tom".
 function formatDueDate(iso){
@@ -984,7 +985,7 @@ async function exportBackupJSON(){
     note: "Full raw export across all profiles, all collections (shelf-spine — which includes books, wishlist, the yearly goal, and Goals Mode's goalsMode field — legacy library, bingo-app, wrappd-app). Each profile's data is under profiles[].",
     profiles: profileBackups
   };
-  const filename = `shelf-spine-full-backup-${new Date().toISOString().slice(0,10)}.json`;
+  const filename = `shelf-spine-full-backup-${todayISO()}.json`;
   const jsonStr = JSON.stringify(backupData, null, 2);
   const blob = new Blob([jsonStr], { type: "application/json" });
 
@@ -1519,8 +1520,8 @@ function renderDashboard(){
   const monthNames = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
   const finished = new Array(12).fill(0);
   books.forEach(b=>{
-    if(b.dateFinished && yearOf(b.dateFinished)===year) finished[new Date(b.dateFinished).getMonth()]++;
-    (b.rereads||[]).forEach(r=>{ if(r.endDate && yearOf(r.endDate)===year) finished[new Date(r.endDate).getMonth()]++; });
+    if(b.dateFinished && yearOf(b.dateFinished)===year) finished[new Date(b.dateFinished+"T00:00:00").getMonth()]++;
+    (b.rereads||[]).forEach(r=>{ if(r.endDate && yearOf(r.endDate)===year) finished[new Date(r.endDate+"T00:00:00").getMonth()]++; });
   });
   const maxVal = Math.max(1, ...finished);
   const bars = monthNames.map((m,i)=>`
@@ -2218,29 +2219,27 @@ function goodreadsImportHTML(){
 }
 
 /* ---------------- modals ---------------- */
-function completeBookModalHTML(book){
-  const todayStr = new Date().toISOString().slice(0, 10);
+function completeBookModalHTML(book, fromProgress){
+  const needsRating = !(Number(book.rating) > 0);
   return `
     <input type="hidden" id="cf-id" value="${book.id}" />
     <div style="font-size:13px;color:var(--muted);margin-bottom:14px;">
-      Marking <b>${esc(book.title)}</b> as completed. Add your completion date and rating below!
+      When did you finish <b>${esc(book.title)}</b>?
     </div>
     <label class="field">Date finished
-      <input type="date" class="input" id="cf-finished" value="${todayStr}" />
+      <input type="date" class="input" id="cf-finished" value="${todayISO()}" />
     </label>
+    ${needsRating ? `
     <label class="field">Rating <span style="color:#A2572B;">*</span>
       <span style="display:flex;align-items:center;gap:10px;">
-        ${starsHTML(book.rating||0, true, "cf-rating", 22)}
-        <input type="number" class="input" id="cf-rating-num" min="0.25" max="5" step="0.25" value="${book.rating||""}" placeholder="0-5" style="width:80px;" required />
+        ${starsHTML(0, true, "cf-rating", 22)}
+        <input type="number" class="input" id="cf-rating-num" min="0.25" max="5" step="0.25" placeholder="0-5" style="width:80px;" required />
       </span>
-      <input type="hidden" id="cf-rating" value="${book.rating||0}" />
-    </label>
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px;">
-      <button class="btn-danger" data-action="mark-dnf" data-id="${book.id}">Mark as Did Not Finish instead</button>
-      <div style="display:flex;gap:10px;">
-        <button class="btn btn-ghost" data-action="close-modal">Cancel</button>
-        <button class="btn btn-primary" data-action="save-complete-book">Complete Book</button>
-      </div>
+    </label>` : ''}
+    <input type="hidden" id="cf-rating" value="${book.rating||0}" />
+    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;">
+      <button class="btn btn-ghost" data-action="${fromProgress?'back-to-progress':'close-modal'}">${fromProgress?'Back':'Cancel'}</button>
+      <button class="btn btn-primary" data-action="save-complete-book">Complete Book</button>
     </div>
   `;
 }
@@ -2287,6 +2286,7 @@ function progressFormHTML(book){
     ` : ''}
     <div style="margin-top:14px;">
       <button type="button" class="btn-danger" data-action="move-to-wishlist" data-id="${book.id}">↩ Move back to Wishlist</button>
+      <button type="button" class="btn-danger" data-action="mark-dnf" data-id="${book.id}">Mark as Did Not Finish</button>
     </div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;">
       <button class="btn" style="background:#2E7D32;color:#fff;" data-action="mark-completed" data-id="${book.id}">Complete ✓</button>
@@ -2804,7 +2804,7 @@ function renderModal(){
   const m = state.modal;
   let title="", body="", wide=false;
   if(m.type==="book-form"){ title = m.payload ? "Edit book" : "Add a book"; body = bookFormHTML(m.payload); }
-  else if(m.type==="complete-book"){ title = "Complete book"; body = completeBookModalHTML(m.payload); }
+  else if(m.type==="complete-book"){ title = "Complete book"; body = completeBookModalHTML(m.payload, m.fromProgress); }
   else if(m.type==="progress-form"){ title = "Update progress"; body = progressFormHTML(m.payload); }
   else if(m.type==="book-detail"){ title="Book details"; body = bookDetailHTML(m.payload); wide=true; }
   else if(m.type==="wish-form"){ title = m.payload ? "Edit wishlist item" : "Add to wishlist"; body = wishFormHTML(m.payload); }
@@ -3002,28 +3002,34 @@ function saveBookFromForm(){
   state.modal = null;
   render();
 }
+// What is typed in Update progress right now, saved or not
+function readProgressForm(book){
+  const el = x => document.getElementById(x);
+  const out = { progressMode: el("pf-mode").value, rating: Math.max(0, Math.min(5, Number(el("pf-rating").value)||0)) };
+  if(el("pf-percent")) out.progressPercent = Math.max(0, Math.min(100, Number(el("pf-percent").value)||0));
+  if(el("pf-page")){
+    const total = Number(book.pagesHours) || 0;
+    const page = Math.max(0, Math.min(total, Number(el("pf-page").value)||0));
+    out.progressPage = page;
+    out.progressPercent = Math.round((page/total)*100);
+  }
+  if(el("pf-duedate")) out.dueDate = el("pf-duedate").value;
+  return out;
+}
+// Progress values carried over from Update progress, if that's where we came from
+function carriedProgress(){
+  const m = state.modal;
+  if(!m || !m.fromProgress) return {};
+  const { progressMode, progressPercent, progressPage } = m.payload;
+  return JSON.parse(JSON.stringify({ progressMode, progressPercent, progressPage }));
+}
 function saveProgressFromForm(){
   const id = document.getElementById("pf-id").value;
-  const mode = document.getElementById("pf-mode").value;
   const book = findBook(id);
   if(!book) return;
-  let percent, progressPage = book.progressPage || "";
-  if(mode === "percent"){
-    const val = document.getElementById("pf-percent");
-    percent = Math.max(0, Math.min(100, Number(val ? val.value : 0) || 0));
-  } else {
-    const totalPages = Number(book.pagesHours) || 0;
-    if(totalPages <= 0) return;
-    const val = document.getElementById("pf-page");
-    const curPage = Math.max(0, Math.min(totalPages, Number(val ? val.value : 0) || 0));
-    progressPage = curPage;
-    percent = Math.round((curPage/totalPages)*100);
-  }
-  const ratingEl = document.getElementById("pf-rating");
-  const rating = ratingEl ? Math.max(0, Math.min(5, Number(ratingEl.value)||0)) : (book.rating||0);
-  const dueDateEl = document.getElementById("pf-duedate");
-  const dueDate = dueDateEl ? dueDateEl.value : (book.dueDate || "");
-  state.books = state.books.map(b => b.id===id ? { ...b, progressPercent: percent, progressMode: mode, progressPage: progressPage, rating: rating, dueDate: dueDate } : b);
+  if(document.getElementById("pf-mode").value === "pages" && !(Number(book.pagesHours) > 0)) return;
+  const changes = readProgressForm(book);
+  state.books = state.books.map(b => b.id===id ? { ...b, ...changes } : b);
   persistBooks();
   state.modal = null;
   render();
@@ -3038,10 +3044,12 @@ function saveCompleteBookFromModal(){
     return;
   }
 
+  const carried = carriedProgress();
   state.books = state.books.map(b => {
     if(b.id === id){
       return {
         ...b,
+        ...carried,
         status: "done",
         dateFinished: dateFinished,
         rating: rating,
@@ -3060,6 +3068,7 @@ function markDNFFromModal(id){
     if(b.id === id){
       return {
         ...b,
+        ...(state.modal && state.modal.type==="progress-form" ? (({rating, dueDate, ...rest}) => rest)(readProgressForm(b)) : {}),
         status: "dnf",
         rating: 0,
         priority: "",
@@ -3369,12 +3378,19 @@ document.addEventListener("click", (e)=>{
   else if(action==="toggle-mobile-more"){ ui.mobileMoreOpen = !ui.mobileMoreOpen; render(); }
   else if(action==="close-mobile-more"){ ui.mobileMoreOpen = false; render(); }
   else if(action==="add-book"){ state.modal = {type:"book-form", payload:null}; renderModal(); }
-  else if(action==="mark-completed"){ state.modal = {type:"complete-book", payload: findBook(id)}; renderModal(); }
+  else if(action==="mark-completed"){
+    const fromProgress = !!(state.modal && state.modal.type==="progress-form");
+    const book = findBook(id);
+    const payload = fromProgress ? { ...state.modal.payload, ...readProgressForm(book) } : book;
+    state.modal = {type:"complete-book", payload, fromProgress};
+    renderModal();
+  }
+  else if(action==="back-to-progress"){ state.modal = {type:"progress-form", payload: state.modal.payload}; renderModal(); }
   else if(action==="edit-progress"){ state.modal = {type:"progress-form", payload: findBook(id)}; renderModal(); }
   else if(action==="progress-mode"){
     if(state.modal && state.modal.type==="progress-form"){
       const newMode = el.getAttribute("data-mode");
-      state.modal = {type:"progress-form", payload:{...state.modal.payload, progressMode:newMode}};
+      state.modal = {type:"progress-form", payload:{...state.modal.payload, ...readProgressForm(state.modal.payload), progressMode:newMode}};
       renderModal();
     }
   }
@@ -3455,7 +3471,7 @@ document.addEventListener("click", (e)=>{
     if(q){ window.open("https://www.goodreads.com/search?q=" + encodeURIComponent(q), "_blank", "noopener"); }
   }
   else if(action==="add-reread"){
-    formRereads.push({id:uid(), endDate:new Date().toISOString().slice(0,10)});
+    formRereads.push({id:uid(), endDate:todayISO()});
     const box = document.getElementById("rereads-box");
     if(box) box.innerHTML = rereadsBoxHTML();
   }
