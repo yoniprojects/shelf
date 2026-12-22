@@ -115,6 +115,7 @@ const F = {
   language: { enum: ["English", "Hebrew"] }, status: { enum: ["reading", "done", "dnf"] }, priority: { enum: ["Must-read", "Interested", "Maybe"] },
   rating: { type: "number", minimum: 0, maximum: 5 }, dateFinished: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
   progressPercent: { type: "number", minimum: 0, maximum: 100 }, progressPage: { type: "number", minimum: 0 }, id: S, query: S,
+  description: S, wantFormat: { enum: ["", "book", "audio"] },
 };
 const pick = (...k) => Object.fromEntries(k.map((x) => [x, F[x]]));
 const BOOK = ["title", "author", "genre", "subGenre", "seriesName", "seriesNumber", "pagesHours", "coverUrl", "notes", "format", "source", "language", "status", "rating", "dateFinished"];
@@ -155,8 +156,8 @@ const TOOLS = {
         p.dueDate = (p.source || obj.source) === "Borrowed" ? plusDays(today(), 14) : "";
       set("books", id, patched(raw, p));
       return { result: { ...obj, ...p }, label: `update ${obj.title}` }; }) },
-  add_to_wishlist: { d: "Add a book to the wishlist.",
-    p: pick("title", "author", "priority", "genre", "subGenre", "seriesName", "seriesNumber", "pagesHours", "coverUrl"), r: ["title"],
+  add_to_wishlist: { d: "Add a book to the wishlist. wantFormat is 'Want to read as': 'book' = physical/digital, 'audio' = audiobook, '' = either.",
+    p: pick("title", "author", "priority", "genre", "subGenre", "seriesName", "seriesNumber", "pagesHours", "coverUrl", "description", "wantFormat"), r: ["title"],
     run: (env, a) => transact(env, (data, set) => {
       const w = { id: uid(), isExample: false, author: "", priority: "Interested", coverUrl: "", pagesHours: "", genre: "",
         subGenre: "", seriesName: "", seriesNumber: "", wantFormat: "", description: "", ...a };
