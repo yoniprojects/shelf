@@ -8,16 +8,23 @@ on:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mcp
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v4
-      - uses: cloudflare/wrangler-action@v3
+      - uses: actions/setup-node@v4
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: mcp
-          secrets: |
-            MCP_KEY
-            FIREBASE_SERVICE_ACCOUNT_B64
+          node-version: "22"
+      - name: Deploy
+        run: npx --yes wrangler@4 deploy
+      - name: Upload secrets
         env:
           MCP_KEY: ${{ secrets.MCP_KEY }}
           FIREBASE_SERVICE_ACCOUNT_B64: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_B64 }}
+        run: |
+          printf '%s' "$MCP_KEY" | npx --yes wrangler@4 secret put MCP_KEY
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_B64" | npx --yes wrangler@4 secret put FIREBASE_SERVICE_ACCOUNT_B64
