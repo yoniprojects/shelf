@@ -1,0 +1,23 @@
+name: Deploy Shelf MCP
+
+on:
+  workflow_dispatch: {}
+  push:
+    paths: ["mcp/**"]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: mcp
+          secrets: |
+            MCP_KEY
+            FIREBASE_SERVICE_ACCOUNT_B64
+        env:
+          MCP_KEY: ${{ secrets.MCP_KEY }}
+          FIREBASE_SERVICE_ACCOUNT_B64: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_B64 }}
