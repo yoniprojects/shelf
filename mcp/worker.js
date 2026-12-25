@@ -47,7 +47,8 @@ const dec = (v) => "stringValue" in v ? v.stringValue
   : "mapValue" in v ? Object.fromEntries(Object.entries(v.mapValue.fields || {}).map(([k, x]) => [k, dec(x)]))
   : "timestampValue" in v ? v.timestampValue : null;
 const list = (doc, name) => doc.fields?.[name]?.arrayValue?.values || [];
-const idOf = (e) => e.mapValue?.fields?.id?.stringValue;
+// Book ids are text, goal ids are numbers
+const idOf = (e) => { const v = e.mapValue?.fields?.id; return v && String(v.stringValue ?? v.integerValue ?? v.doubleValue); };
 const stable = (v) => JSON.stringify(v, (_, x) => x && typeof x === "object" && !Array.isArray(x)
   ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x);
 
@@ -57,10 +58,10 @@ async function transact(env, fn) {
     const { transaction } = await fs(env, `${ROOT}:beginTransaction`, { method: "POST", body: "{}" });
     try {
       const doc = await fs(env, `${DOC}?transaction=${encodeURIComponent(transaction)}`);
-      const data = { books: [...list(doc, "books")], wishlist: [...list(doc, "wishlist")] };
+      const data = { books: [...list(doc, "books")], wishlist: [...list(doc, "wishlist")], goalsMode: [...list(doc, "goalsMode")] };
       const changes = [];
       const set = (name, id, entry) => {   // entry === null removes it
-        const i = data[name].findIndex((e) => idOf(e) === id);
+        const i = data[name].findIndex((e) => idOf(e) === String(id));
         changes.push({ name, id, before: i < 0 ? null : data[name][i], after: entry });
         if (entry === null) data[name].splice(i, 1);
         else if (i < 0) data[name].push(entry);
@@ -95,16 +96,71 @@ function find(data, name, id) {
   return { raw: e, obj: dec(e) };
 }
 const patched = (raw, p) => ({ mapValue: { fields: { ...raw.mapValue.fields, ...enc(p).mapValue.fields } } });
+// Mirrors stampReading() in index.html
+function stampReading(old, book) {
+  const b = { ...book }, was = Number(old?.progressPercent) || 0, now = Number(b.progressPercent) || 0;
+  if (b.status === "reading" && old?.status !== "reading" && !b.dateStarted) b.dateStarted = today();
+  if (was !== now) {
+    const days = new Set(b.readDates || []);
+    if (old?.progressPercentUpdatedAt) days.add(new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(new Date(old.progressPercentUpdatedAt)));
+    days.add(today());
+    b.readDates = [...days].sort();
+    b.progressPercentUpdatedAt = Date.now();
+    if (!b.dateStarted && was === 0) b.dateStarted = today();
+  }
+  return b;
+}
 function newBook(a) {
   const status = a.status || "reading", done = status === "done", over = done || status === "dnf";
   if (done && !a.rating) throw new Error("A rating is required for a completed book.");
   const source = a.source || "Purchased";
-  return { id: uid(), isExample: false, title: a.title, author: a.author || "", genre: a.genre || "", subGenre: a.subGenre || "",
+  return stampReading(null, { id: uid(), isExample: false, title: a.title, author: a.author || "", genre: a.genre || "", subGenre: a.subGenre || "",
     format: a.format || "Physical", source, status, priority: over ? "" : "Interested", rating: status === "dnf" ? 0 : a.rating || 0,
     dateFinished: done ? a.dateFinished || today() : "", language: a.language || "English", pagesHours: a.pagesHours || "",
     review: "", notes: a.notes || "", recommendedBy: "", coverUrl: a.coverUrl || "", seriesName: a.seriesName || "",
     seriesNumber: a.seriesNumber || "", rereads: [], progressPercent: 0, progressMode: "percent", progressPage: "",
-    dueDate: status === "reading" && source === "Borrowed" ? plusDays(today(), 14) : "" };
+    dateStarted: a.dateStarted || "", readDates: [],
+    dueDate: status === "reading" && source === "Borrowed" ? plusDays(today(), 14) : "" });
+}
+
+/* ---------- goals (mirrors goals.html) ---------- */
+function readingTitle(data, title) {
+  const reading = data.books.map(dec).filter((b) => b.status === "reading");
+  const b = reading.find((x) => x.title.toLowerCase() === title.trim().toLowerCase());
+  if (!b) throw new Error(`Goals need a currently-reading book. Options: ${reading.map((x) => x.title).join(", ") || "none"}`);
+  return b.title;
+}
+function steps(type, { from, to, chapterNames, pageStep = 5 }) {
+  let labels = [];
+  if (type === "chapter" && chapterNames) labels = chapterNames.split("\n").map((l) => l.trim()).filter(Boolean);
+  else {
+    if (![from, to].every(Number.isInteger)) throw new Error("Give whole numbers for from and to.");
+    if (type === "chapter") {
+      if (from < 1 || to < from || to - from > 999) throw new Error("Chapter range is not valid.");
+      for (let c = from; c <= to; c++) labels.push(`Chapter ${c}`);
+    } else {
+      if (to <= from || to > (type === "percentage" ? 100 : 20000)) throw new Error("Range is not valid.");
+      const size = type === "percentage" ? 5 : pageStep;
+      for (let start = from + 1; start <= to; ) {
+        const full = Math.floor(to / size) * size;
+        const end = start <= full ? Math.min(start + size - 1, full) : to;
+        labels.push(type === "percentage" ? `Percentage ${start}-${end}%` : `Page ${start}-${end}`);
+        start = end + 1;
+      }
+    }
+  }
+  if (!labels.length) throw new Error("No steps to create.");
+  return labels.map((label) => ({ label, completed: false }));
+}
+function spread(ms, fromDate, toDate) {
+  if (toDate < fromDate) throw new Error("dateTo is before dateFrom.");
+  const days = Math.round((Date.parse(toDate) - Date.parse(fromDate)) / 864e5) + 1;
+  if (!(days <= 1000)) throw new Error("Date range is not valid.");
+  const base = Math.floor(ms.length / days), extra = ms.length % days;
+  let i = 0;
+  for (let d = 0; d < days; d++)
+    for (let c = 0; c < base + (d < extra ? 1 : 0); c++) ms[i++].date = plusDays(fromDate, d);
+  return ms;
 }
 
 /* ---------- tools ---------- */
@@ -116,9 +172,17 @@ const F = {
   rating: { type: "number", minimum: 0, maximum: 5 }, dateFinished: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
   progressPercent: { type: "number", minimum: 0, maximum: 100 }, progressPage: { type: "number", minimum: 0 }, id: S, query: S,
   description: S, wantFormat: { enum: ["", "book", "audio"] },
+  dateStarted: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+  bookTitle: S, goalType: { enum: ["percentage", "page", "chapter"] }, from: { type: "number", minimum: 0 }, to: { type: "number", minimum: 1 },
+  chapterNames: S, pageStep: { enum: [5, 10] }, step: S, newStep: S, completed: { type: "boolean" }, remove: { type: "boolean" },
+  date: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" }, newDate: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+  dateFrom: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" }, dateTo: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
 };
 const pick = (...k) => Object.fromEntries(k.map((x) => [x, F[x]]));
-const BOOK = ["title", "author", "genre", "subGenre", "seriesName", "seriesNumber", "pagesHours", "coverUrl", "notes", "format", "source", "language", "status", "rating", "dateFinished"];
+const BOOK = ["title", "author", "genre", "subGenre", "seriesName", "seriesNumber", "pagesHours", "coverUrl", "notes", "format", "source", "language", "status", "rating", "dateStarted", "dateFinished"];
+const WISH = ["title", "author", "priority", "genre", "subGenre", "seriesName", "seriesNumber", "pagesHours", "coverUrl", "description", "wantFormat"];
+const WISH_REQUIRED = ["title", "author", "pagesHours", "genre", "subGenre", "description", "coverUrl"];
+const GOAL = ["bookTitle", "goalType", "from", "to", "chapterNames", "pageStep", "dateFrom", "dateTo"];
 const matches = (b, q) => !q || `${b.title} ${b.author} ${b.seriesName || ""}`.toLowerCase().includes(q.toLowerCase());
 async function read(env, name, a) {
   const doc = await fs(env, DOC);
@@ -146,23 +210,30 @@ const TOOLS = {
         p.progressPercent = Math.round(p.progressPage / total * 100);
         p.progressMode = "page";
       } else if ("progressPercent" in p) p.progressMode = "percent";
-      if ("progressPercent" in p) p.progressPercentUpdatedAt = Date.now();
-      if (p.status === "done") {
+            if (p.status === "done") {
         if (!(p.rating || obj.rating)) throw new Error("A rating is required to complete a book. Ask for one.");
         Object.assign(p, { priority: "", dueDate: "", dateFinished: p.dateFinished || obj.dateFinished || today() });
       }
       if (p.status === "dnf") Object.assign(p, { priority: "", dueDate: "", rating: 0 });
       if (p.status === "reading" && obj.status !== "reading")
         p.dueDate = (p.source || obj.source) === "Borrowed" ? plusDays(today(), 14) : "";
+      const after = stampReading(obj, { ...obj, ...p });
+      for (const k of ["dateStarted", "readDates", "progressPercentUpdatedAt"]) if (after[k] !== obj[k]) p[k] = after[k];
       set("books", id, patched(raw, p));
       return { result: { ...obj, ...p }, label: `update ${obj.title}` }; }) },
-  add_to_wishlist: { d: "Add a book to the wishlist. wantFormat is 'Want to read as': 'book' = physical/digital, 'audio' = audiobook, '' = either.",
-    p: pick("title", "author", "priority", "genre", "subGenre", "seriesName", "seriesNumber", "pagesHours", "coverUrl", "description", "wantFormat"), r: ["title"],
+  add_to_wishlist: { d: "Add a book to the wishlist. Title, author, pages (pagesHours), genre, sub-genre, description and cover image URL are all required: look them up or ask, never leave them out. wantFormat is 'Want to read as': 'book' = physical/digital, 'audio' = audiobook, '' = either.",
+    p: pick(...WISH), r: WISH_REQUIRED,
     run: (env, a) => transact(env, (data, set) => {
-      const w = { id: uid(), isExample: false, author: "", priority: "Interested", coverUrl: "", pagesHours: "", genre: "",
-        subGenre: "", seriesName: "", seriesNumber: "", wantFormat: "", description: "", ...a };
+      const w = { id: uid(), isExample: false, priority: "Interested", seriesName: "", seriesNumber: "", wantFormat: "", ...a };
       set("wishlist", w.id, enc(w));
       return { result: w, label: `wishlist ${w.title}` }; }) },
+  update_wishlist: { d: "Edit one wishlist book. Send only the fields to change.", p: pick("id", ...WISH), r: ["id"],
+    run: (env, { id, ...a }) => transact(env, (data, set) => {
+      for (const k of WISH_REQUIRED) if (k in a && !a[k].trim()) throw new Error(`${k} can't be empty`);
+      const { raw, obj } = find(data, "wishlist", id);
+      set("wishlist", id, patched(raw, a));
+      const { coverUrl, ...result } = { ...obj, ...a };
+      return { result, label: `edit wishlist ${obj.title}` }; }) },
   start_from_wishlist: { d: "Move a wishlist book to Currently Reading.", p: pick("id", "format", "source", "language"), r: ["id"],
     run: (env, a) => transact(env, (data, set) => {
       const { obj: w } = find(data, "wishlist", a.id);
@@ -173,6 +244,60 @@ const TOOLS = {
     run: (env, a) => transact(env, (data, set) => {
       const { obj } = find(data, "wishlist", a.id); set("wishlist", a.id, null);
       return { result: { removed: obj.title }, label: `remove ${obj.title} from wishlist` }; }) },
+  list_goals: { d: "List the reading goals from the Goals app, with each step, its date and whether it is done.", p: {}, ro: true,
+    run: async (env) => ({ today: today(), goals: list(await fs(env, DOC), "goalsMode").map(dec).map((g) => ({ ...g, id: String(g.id) })) }) },
+  add_goal: { d: "Add a reading goal for a book that is currently being read. The range is split into steps spread over dateFrom to dateTo (both default to today). percentage and page goals use from/to (from = where the reader is now). chapter goals use either from/to chapter numbers or chapterNames (one per line). pageStep is pages per step (5 or 10).",
+    p: pick(...GOAL), r: ["bookTitle", "goalType"],
+    run: (env, a) => transact(env, (data, set) => {
+      const g = { id: Date.now(), bookTitle: readingTitle(data, a.bookTitle), type: a.goalType,
+        milestones: spread(steps(a.goalType, a), a.dateFrom || today(), a.dateTo || a.dateFrom || today()) };
+      set("goalsMode", String(g.id), enc(g));
+      return { result: { ...g, id: String(g.id) }, label: `add goal for ${g.bookTitle}` }; }) },
+  update_goal: { d: "Edit a whole goal: its book, type, range or dates. Send only what changes. Done steps stay done. Use update_goal_steps to check off or change single steps.",
+    p: pick("id", ...GOAL), r: ["id"],
+    run: (env, { id, ...a }) => transact(env, (data, set) => {
+      const { raw, obj } = find(data, "goalsMode", id);
+      const type = a.goalType || obj.type, p = {};
+      if (a.bookTitle) p.bookTitle = readingTitle(data, a.bookTitle);
+      const dates = obj.milestones.map((m) => m.date).filter(Boolean).sort();
+      const dateFrom = a.dateFrom || dates[0] || today(), dateTo = a.dateTo || dates.at(-1) || dateFrom;
+      let ms;
+      if (["goalType", "from", "to", "chapterNames", "pageStep"].some((k) => k in a)) {
+        let range = a;
+        const first = obj.milestones[0]?.label.match(/^Page (\d+)-(\d+)$/);
+        const pageStep = a.pageStep || (first && first[2] - first[1] === 9 ? 10 : 5);
+        if (type === obj.type && !("chapterNames" in a)) {
+          const nums = obj.milestones.map((m) => m.label.match(/^(?:Percentage|Page|Chapter) (\d+)(?:-(\d+))?%?$/)).filter(Boolean);
+          if (nums.length) range = { from: Math.min(...nums.map((n) => +n[1])) - (type === "chapter" ? 0 : 1),
+            to: Math.max(...nums.map((n) => +(n[2] || n[1]))), ...a };
+          else if (type === "chapter" && !("from" in a)) range = { chapterNames: obj.milestones.map((m) => m.label).join("\n"), ...a };
+        }
+        const done = obj.milestones.filter((m) => m.completed).map((m) => m.label);
+        ms = steps(type, { ...range, pageStep }).map((m) => {
+          const i = done.indexOf(m.label);
+          if (i >= 0) done.splice(i, 1);
+          return { ...m, completed: i >= 0 };
+        });
+        p.type = type;
+      } else if (a.dateFrom || a.dateTo) ms = obj.milestones.map((m) => ({ ...m }));
+      if (ms) p.milestones = spread(ms, dateFrom, dateTo);
+      set("goalsMode", id, patched(raw, p));
+      return { result: { ...obj, ...p, id }, label: `edit goal for ${obj.bookTitle}` }; }) },
+  update_goal_steps: { d: "Check off, uncheck, rename, move or remove steps in one goal. Pick steps by their exact label (step) or by their date (date). Set completed, newStep, newDate or remove.",
+    p: pick("id", "step", "date", "completed", "newStep", "newDate", "remove"), r: ["id"], destructive: true,
+    run: (env, { id, step, date, completed, newStep, newDate, remove }) => transact(env, (data, set) => {
+      if (!step && !date) throw new Error("Give a step label or a date.");
+      const { raw, obj } = find(data, "goalsMode", id);
+      const hit = (m) => (!step || m.label === step) && (!date || m.date === date);
+      if (!obj.milestones.some(hit)) throw new Error("No matching step. Use list_goals to see the steps.");
+      const milestones = remove ? obj.milestones.filter((m) => !hit(m)) : obj.milestones.map((m) => !hit(m) ? m : { ...m,
+        ...(completed !== undefined && { completed }), ...(newStep && { label: newStep }), ...(newDate && { date: newDate }) });
+      set("goalsMode", id, milestones.length ? patched(raw, { milestones }) : null);
+      return { result: { ...obj, id, milestones }, label: `change goal steps for ${obj.bookTitle}` }; }) },
+  remove_goal: { d: "Delete a whole reading goal.", p: pick("id"), r: ["id"], destructive: true,
+    run: (env, { id }) => transact(env, (data, set) => {
+      const { obj } = find(data, "goalsMode", id); set("goalsMode", id, null);
+      return { result: { removed: obj.bookTitle }, label: `remove goal for ${obj.bookTitle}` }; }) },
   undo_last_change: { d: "Undo the most recent change made through this connector.", p: {}, destructive: true,
     run: async (env) => {
       const q = await fs(env, `${LOG.replace(/\/changes$/, "")}/changes?pageSize=1`);
@@ -206,7 +331,7 @@ async function rpc(env, m) {
     if (!t || !Object.hasOwn(TOOLS, m.params.name)) return err(-32602, "Unknown tool");
     try {
       const a = m.params.arguments || {};
-      for (const k of t.r || []) if (!a[k]) throw new Error(`Missing ${k}`);
+      for (const k of t.r || []) if (!a[k] || !String(a[k]).trim()) throw new Error(`Missing ${k}`);
       for (const [k, v] of Object.entries(a)) {
         const s = Object.hasOwn(t.p, k) && t.p[k];
         if (!s || (s.enum && !s.enum.includes(v)) || (s.type && typeof v !== s.type)

@@ -444,19 +444,40 @@ function starsEditableHTML(bookId, value, size){
 // doc (this page, the main tracker, another device) sees the value actually
 // go backwards. Chaining forces each get+set pair to fully finish before the
 // next one starts, so every write is always based on the true latest state.
+// Reading dates. "dateStarted" = when the book was started; "readDates" = every
+// day its % changed. Days are taken from this device's own clock.
+function localDay(d){
+  d = d || new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+}
+function stampReading(old, book){
+  const b = { ...book }, day = localDay();
+  const was = Number(old && old.progressPercent) || 0, now = Number(b.progressPercent) || 0;
+  if(b.status === "reading" && (!old || old.status !== "reading") && !b.dateStarted) b.dateStarted = day;
+  if(was !== now){
+    const days = new Set(b.readDates || []);
+    if(old && old.progressPercentUpdatedAt) days.add(localDay(new Date(old.progressPercentUpdatedAt)));
+    days.add(day);
+    b.readDates = [...days].sort();
+    b.progressPercentUpdatedAt = Date.now();
+    if(!b.dateStarted && was === 0) b.dateStarted = day;
+  }
+  return b;
+}
+
 let bookPatchChain = Promise.resolve();
 function saveBookPatch(itemId, patch){
   // Optimistic local update so the UI feels instant — this is fine to base
   // on state.allBooks since it only affects this device's own rendering
   // until the real write below resolves.
-  const optimisticAllBooks = state.allBooks.map(b => b.id === itemId ? { ...b, ...patch } : b);
+  const optimisticAllBooks = state.allBooks.map(b => b.id === itemId ? stampReading(b, { ...b, ...patch }) : b);
   state.allBooks = optimisticAllBooks;
   state.books = optimisticAllBooks.filter(b => b.format === 'Audio');
 
   const run = () => BOOKS_DOC.get({ source: 'server' }).then(snap => {
     const data = snap.exists ? snap.data() : {};
     const freshBooks = Array.isArray(data.books) ? data.books : [];
-    const newAllBooks = freshBooks.map(b => b.id === itemId ? { ...b, ...patch } : b);
+    const newAllBooks = freshBooks.map(b => b.id === itemId ? stampReading(b, { ...b, ...patch }) : b);
     state.allBooks = newAllBooks;
     state.books = newAllBooks.filter(b => b.format === 'Audio');
     render();
@@ -2430,7 +2451,7 @@ function confirmMoveWish(wishId){
   BOOKS_DOC.get({ source: 'server' }).then(snap => {
     const data = snap.exists ? snap.data() : {};
     const fullBooks = Array.isArray(data.books) ? data.books : [];
-    const mergedFullBooks = [...fullBooks, newBook];
+    const mergedFullBooks = [...fullBooks, stampReading(null, newBook)];
     state.allBooks = mergedFullBooks;
     return BOOKS_DOC.set({ books: mergedFullBooks, wishlist: newWishlist }, { merge: true });
   }).then(() => toast(`${w.title} moved to Currently Reading.`))

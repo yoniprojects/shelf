@@ -183,6 +183,7 @@
   .gb-result-title{font-size:12.5px;font-weight:700;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .gb-result-meta{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .cover-card{cursor:pointer;width:128px;}
+  .gallery-grid [hidden], #gallery-empty[hidden]{display:none !important;}
   .cover-card .cover{height:176px;margin-bottom:8px;}
   .cover-card .title{font-size:12.5px;font-weight:700;line-height:1.25;}
   .cover-card .author{font-size:11px;color:var(--muted);margin-bottom:4px;}
@@ -538,7 +539,7 @@ const TAB_SUBTITLES = {
   tracker:"Every book, logged and organized",
   gallery:"Browse your collection by cover",
   shelf:"Your bookshelf, arranged by genre",
-  calendar:"See when you finished",
+  calendar:"See when you started, read and finished",
   wishlist:"Books you can't wait to read",
 };
 
@@ -898,6 +899,27 @@ function refreshQuotesBox(){
   const box = document.getElementById("quotes-box");
   if(!box) return;
   box.innerHTML = quotesBoxInnerHTML(box.getAttribute("data-book"));
+}
+
+// Reading dates. "dateStarted" = when the book was started; "readDates" = every
+// day its % changed. Days are taken from this device's own clock.
+function localDay(d){
+  d = d || new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+}
+function stampReading(old, book){
+  const b = { ...book }, day = localDay();
+  const was = Number(old && old.progressPercent) || 0, now = Number(b.progressPercent) || 0;
+  if(b.status === "reading" && (!old || old.status !== "reading") && !b.dateStarted) b.dateStarted = day;
+  if(was !== now){
+    const days = new Set(b.readDates || []);
+    if(old && old.progressPercentUpdatedAt) days.add(localDay(new Date(old.progressPercentUpdatedAt)));
+    days.add(day);
+    b.readDates = [...days].sort();
+    b.progressPercentUpdatedAt = Date.now();
+    if(!b.dateStarted && was === 0) b.dateStarted = day;
+  }
+  return b;
 }
 
 function persistBooks(){
@@ -1821,6 +1843,27 @@ function filterChipGroupHTML(label, group, options, selectedSet, labelFn){
     </div>`;
 }
 
+function galleryChipsHTML(chips){
+  return chips.length ? `<div class="active-filter-chips">${chips.map(c=>`<span class="active-chip">${esc(c.label)}<button type="button" data-action="gallery-remove-filter" data-group="${c.group}" data-value="${esc(c.value)}" aria-label="Remove filter">×</button></span>`).join("")}</div>` : "";
+}
+// Runs on each keystroke: only shows/hides what's already on screen
+function updateGallerySearch(){
+  const f = ui.galleryFilters, q = f.query.trim().toLowerCase();
+  const byId = new Map(state.books.map(b=>[String(b.id), b]));
+  let count = 0;
+  document.querySelectorAll(".gallery-grid .cover-card").forEach(card=>{
+    const b = byId.get(card.dataset.id);
+    const show = !!b && bookMatchesGalleryFilters(b, f, q);
+    card.hidden = !show;
+    if(show) count++;
+  });
+  const chips = galleryActiveChips(f);
+  document.getElementById("gallery-chips").innerHTML = galleryChipsHTML(chips);
+  document.getElementById("gallery-count").textContent = `Showing ${count} of ${state.books.length} book${state.books.length===1?"":"s"}`;
+  document.getElementById("gallery-empty").hidden = count>0;
+  const btn = document.querySelector(".filter-toggle-btn");
+  if(btn) btn.innerHTML = `Filters ${chips.length?`<span class="filter-count-badge">${chips.length}</span>`:""}`;
+}
 function renderGallery(){
   const books = state.books;
   if(books.length===0) return emptyState("Once you log books, they'll show up here as a browsable cover gallery.");
@@ -1828,10 +1871,11 @@ function renderGallery(){
   const q = f.query.trim().toLowerCase();
   const opts = galleryFilterOptions(books);
   const filtered = books.filter(b=>bookMatchesGalleryFilters(b, f, q));
+  const shown = new Set(filtered);
   const chips = galleryActiveChips(f);
 
-  const cards = filtered.map(b=>`
-    <div class="cover-card" data-action="open-book" data-id="${b.id}">
+  const cards = books.map(b=>`
+    <div class="cover-card" ${shown.has(b)?"":"hidden"} data-action="open-book" data-id="${b.id}">
       ${coverHTML(b,176)}
       <div class="title">${esc(b.title)}</div>
       <div class="author">${esc(b.author)}</div>
@@ -1844,10 +1888,11 @@ function renderGallery(){
         <input class="input" id="gallery-q" placeholder="Search title, author, notes…" value="${esc(f.query)}" />
         <button class="btn btn-subtle filter-toggle-btn" data-action="gallery-open-filters">Filters ${chips.length?`<span class="filter-count-badge">${chips.length}</span>`:""}</button>
       </div>
-      ${chips.length ? `<div class="active-filter-chips">${chips.map(c=>`<span class="active-chip">${esc(c.label)}<button type="button" data-action="gallery-remove-filter" data-group="${c.group}" data-value="${esc(c.value)}" aria-label="Remove filter">×</button></span>`).join("")}</div>` : ""}
-      <div class="gallery-results-count">Showing ${filtered.length} of ${books.length} book${books.length===1?"":"s"}</div>
+      <div id="gallery-chips">${galleryChipsHTML(chips)}</div>
+      <div class="gallery-results-count" id="gallery-count">Showing ${filtered.length} of ${books.length} book${books.length===1?"":"s"}</div>
     </div>
-    ${filtered.length===0 ? emptyState("No books match those filters. Try clearing one.") : `<div class="flexwrap gallery-grid">${cards}</div>`}
+    <div id="gallery-empty" ${filtered.length?"hidden":""}>${emptyState("No books match those filters. Try clearing one.")}</div>
+    <div class="flexwrap gallery-grid">${cards}</div>
   `;
 }
 function galleryFilterPanelModalHTML(){
@@ -1978,9 +2023,19 @@ function renderShelf(){
 function renderCalendar(){
   const books = state.books;
   const byDate = {};
+  const add = (day, kind, b) => {
+    if(!day) return;
+    const info = byDate[day] = byDate[day] || {started:[], read:[], finished:[]};
+    if(!info[kind].includes(b)) info[kind].push(b);
+  };
   books.forEach(b=>{
-    if(b.dateFinished) (byDate[b.dateFinished]=byDate[b.dateFinished]||{finished:[]}).finished.push(b);
+    add(b.dateStarted, "started", b);
+    (b.readDates||[]).forEach(d=>add(d, "read", b));
+    // Books last updated before reading days were saved still show that one day
+    if(b.progressPercentUpdatedAt && Number(b.progressPercent)>0) add(localDay(new Date(b.progressPercentUpdatedAt)), "read", b);
+    add(b.dateFinished, "finished", b);
   });
+  const kinds = [["started","Started","#4F7FA8"],["read","Read",COLORS.gold],["finished","Finished",COLORS.oxblood]];
   const month = ui.calMonth;
   const year = month.getFullYear(), mo = month.getMonth();
   const firstDay = new Date(year,mo,1).getDay();
@@ -1994,10 +2049,10 @@ function renderCalendar(){
     let dots = "";
     let covers = "";
     if(info){
-      dots = info.finished.map(b=>`<span class="dot" style="background:${COLORS.oxblood}" title="${esc(b.title)} — finished"></span>`).join("");
+      dots = kinds.map(([k,label,color]) => info[k].map(b=>`<span class="dot" style="background:${color}" title="${esc(b.title)} — ${label.toLowerCase()}"></span>`).join("")).join("");
 
-      covers = info.finished.filter(b=>b.coverUrl).map(b=>`
-        <img class="cal-cover-thumb" src="${esc(b.coverUrl)}" title="${esc(b.title)} — finished" />
+      covers = [...new Set([...info.finished, ...info.started, ...info.read])].filter(b=>b.coverUrl).map(b=>`
+        <img class="cal-cover-thumb" src="${esc(b.coverUrl)}" title="${esc(b.title)}" />
       `).join("");
     }
 
@@ -2015,7 +2070,7 @@ function renderCalendar(){
     const info = byDate[ui.calPicked];
     dayPanel = `<div class="card" style="margin-top:16px;">
       <div style="font-weight:700;margin-bottom:6px;">${fmtDate(ui.calPicked)}</div>
-      ${info.finished.map(b=>`<div style="font-size:12.5px;margin-bottom:3px;">▸ Finished <b>${esc(b.title)}</b></div>`).join("")}
+      ${kinds.map(([k,label,color]) => info[k].map(b=>`<div style="font-size:12.5px;margin-bottom:3px;"><span class="dot" style="background:${color};margin-right:6px;"></span>${label} <b>${esc(b.title)}</b></div>`).join("")).join("")}
     </div>`;
   }
   return `
@@ -2027,7 +2082,7 @@ function renderCalendar(){
     <div class="cal-grid" style="margin-bottom:6px;">${dow}</div>
     <div class="cal-grid">${cells}</div>
     <div class="legend">
-      <div><span class="dot" style="background:${COLORS.oxblood}"></span>Finished</div>
+      ${kinds.map(([k,label,color])=>`<div><span class="dot" style="background:${color}"></span>${label}</div>`).join("")}
     </div>
     ${dayPanel}
   `;
@@ -2428,6 +2483,7 @@ function bookFormHTML(book){
       <label class="field">Source<select class="input" id="f-source">${selectOptions(SOURCES,b.source)}</select></label>
       <label class="field">Status<select class="input" id="f-status" data-action="form-status-change">${Object.entries(STATUS).map(([k,v])=>`<option value="${k}" ${b.status===k?"selected":""}>${v}</option>`).join("")}</select></label>
       <label class="field" id="priority-field-wrap" style="${priorityHidden?"display:none;":""}">Priority<select class="input" id="f-priority">${selectOptions(PRIORITIES,b.priority)}</select></label>
+      <label class="field">Date started<input type="date" class="input" id="f-started" value="${b.dateStarted||""}" /></label>
       <label class="field">Date finished<input type="date" class="input" id="f-finished" value="${b.dateFinished}" /></label>
       <label class="field">Pages<input class="input" id="f-pages" value="${esc(b.pagesHours)}" placeholder="e.g. 320" /></label>
       <label class="field">Language<select class="input" id="f-language">${selectOptions(LANGUAGES,b.language)}</select></label>
@@ -2475,7 +2531,7 @@ function bookDetailHTML(book){
           ${pillHTML(book.format)}
           ${pillHTML(STATUS[book.status], statusPillTone(book.status))}
         </div>
-        <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px;">Finished ${fmtDate(book.dateFinished)}${book.language?` · ${esc(book.language)}`:""}</div>
+        <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px;">${book.dateStarted?`Started ${fmtDate(book.dateStarted)} · `:""}Finished ${fmtDate(book.dateFinished)}${book.language?` · ${esc(book.language)}`:""}</div>
         ${book.review?`<div style="margin-bottom:10px;"><div class="section-label" style="margin-bottom:2px;">Brief review</div><div style="font-size:13px;line-height:1.5;">${esc(book.review)}</div></div>`:""}
         ${book.notes?`<div style="margin-bottom:14px;"><div class="section-label" style="margin-bottom:2px;">Notes / thoughts</div><div style="font-size:13px;line-height:1.5;">${esc(book.notes)}</div></div>`:""}
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -2972,7 +3028,10 @@ function saveBookFromForm(){
     status: statusVal,
     priority: priorityVal,
     rating: Number(document.getElementById("f-rating").value)||0,
+    dateStarted: document.getElementById("f-started").value,
     dateFinished: document.getElementById("f-finished").value,
+    readDates: existing ? (existing.readDates || []) : [],
+    progressPercentUpdatedAt: existing ? (existing.progressPercentUpdatedAt || 0) : 0,
     pagesHours: document.getElementById("f-pages").value.trim(),
     language: document.getElementById("f-language").value,
     review: document.getElementById("f-review").value.trim(),
@@ -2996,8 +3055,9 @@ function saveBookFromForm(){
     b.dueDate = "";
   }
   if(!b.title) return;
-  if(existing) state.books = state.books.map(x=>x.id===id?b:x);
-  else state.books.push(b);
+  const stamped = stampReading(existing, b);
+  if(existing) state.books = state.books.map(x=>x.id===id?stamped:x);
+  else state.books.push(stamped);
   persistBooks();
   state.modal = null;
   render();
@@ -3029,7 +3089,7 @@ function saveProgressFromForm(){
   if(!book) return;
   if(document.getElementById("pf-mode").value === "pages" && !(Number(book.pagesHours) > 0)) return;
   const changes = readProgressForm(book);
-  state.books = state.books.map(b => b.id===id ? { ...b, ...changes } : b);
+  state.books = state.books.map(b => b.id===id ? stampReading(b, { ...b, ...changes }) : b);
   persistBooks();
   state.modal = null;
   render();
@@ -3047,7 +3107,7 @@ function saveCompleteBookFromModal(){
   const carried = carriedProgress();
   state.books = state.books.map(b => {
     if(b.id === id){
-      return {
+      return stampReading(b, {
         ...b,
         ...carried,
         status: "done",
@@ -3055,7 +3115,7 @@ function saveCompleteBookFromModal(){
         rating: rating,
         priority: "",
         dueDate: ""
-      };
+      });
     }
     return b;
   });
@@ -3066,14 +3126,14 @@ function saveCompleteBookFromModal(){
 function markDNFFromModal(id){
   state.books = state.books.map(b => {
     if(b.id === id){
-      return {
+      return stampReading(b, {
         ...b,
         ...(state.modal && state.modal.type==="progress-form" ? (({rating, dueDate, ...rest}) => rest)(readProgressForm(b)) : {}),
         status: "dnf",
         rating: 0,
         priority: "",
         dueDate: ""
-      };
+      });
     }
     return b;
   });
@@ -3154,14 +3214,14 @@ function completeMoveWish(){
   const language = document.getElementById("mw-language").value;
   const recommendedBy = document.getElementById("mw-recby").value.trim();
   const notes = document.getElementById("mw-notes").value.trim();
-  state.books.push({
+  state.books.push(stampReading(null, {
     id:uid(), title:w.title, author:w.author, genre:w.genre||"", subGenre:w.subGenre||"",
     format, source, status:"reading", priority:"Interested", rating:0, dateFinished:"",
     language, pagesHours:w.pagesHours||"", review:"", notes, recommendedBy, coverUrl:w.coverUrl||"",
     seriesName:w.seriesName||"", seriesNumber:w.seriesNumber||"", rereads:[],
     isExample:false, progressPercent:0, progressMode:"percent", progressPage:"",
     dueDate: source==="Borrowed" ? addDaysISO(todayISO(), 14) : ""
-  });
+  }));
   state.wishlist = state.wishlist.filter(x=>x.id!==id);
   persistBooks(); persistWishlist();
   state.modal = null;
@@ -3199,7 +3259,7 @@ function saveBulkEditFromForm(){
       } else if(updated.source && updated.source !== "Borrowed"){
         updated.dueDate = "";
       }
-      return updated;
+      return stampReading(b, updated);
     });
     persistBooks();
   }
@@ -3645,9 +3705,8 @@ document.addEventListener("keydown", (e)=>{
 });
 document.addEventListener("input", (e)=>{
   if(e.target.id==="gallery-q"){
-    ui.galleryFilters.query = e.target.value; render();
-    const qEl = document.getElementById("gallery-q");
-    if(qEl){ qEl.focus(); const len = qEl.value.length; qEl.setSelectionRange(len, len); }
+    ui.galleryFilters.query = e.target.value;
+    updateGallerySearch();
   }
   else if(e.target.id==="f-genre"){
     const val = e.target.value;
