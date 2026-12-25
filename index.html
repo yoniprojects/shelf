@@ -907,11 +907,24 @@ function localDay(d){
   d = d || new Date();
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
 }
+// Where a book is, in pages (hours for audiobooks). A typed page number is used
+// only while it still matches the %, otherwise it is worked out from the %.
+function readPosition(b, total){
+  const pct = Number(b && b.progressPercent) || 0, page = Number(b && b.progressPage) || 0;
+  const exact = !pct && !page || page > 0 && Math.round(page / total * 100) === pct;
+  return { at: exact ? page : pct * total / 100, exact };
+}
 function stampReading(old, book){
   const b = { ...book }, day = localDay();
   const was = Number(old && old.progressPercent) || 0, now = Number(b.progressPercent) || 0;
   if(b.status === "reading" && (!old || old.status !== "reading") && !b.dateStarted) b.dateStarted = day;
-  if(was !== now){
+  const total = Number(b.pagesHours) || 0;
+  const from = total && readPosition(old, total), to = total && readPosition(b, total);
+  const moved = total ? to.at - from.at : 0;
+  if(was !== now || Math.abs(moved) > 0.001){
+    const before = (b.readAmounts || {})[day] || { pct: 0, units: 0, approx: false };
+    b.readAmounts = { ...b.readAmounts, [day]: { pct: before.pct + now - was, units: before.units + moved,
+      approx: before.approx || !!total && !(from.exact && to.exact) } };
     const days = new Set(b.readDates || []);
     if(old && old.progressPercentUpdatedAt) days.add(localDay(new Date(old.progressPercentUpdatedAt)));
     days.add(day);
@@ -2020,6 +2033,23 @@ function renderShelf(){
 }
 
 /* ---------------- calendar ---------------- */
+// "23 pages", "about 40 min" or "8%" for one book on one day
+function readAmountText(b, day){
+  const a = (b.readAmounts || {})[day];
+  if(!a) return "";
+  const about = a.approx ? "about " : "";
+  if(Number(b.pagesHours) > 0){
+    if(b.format === "Audio"){
+      const min = Math.round(a.units * 60);
+      if(min > 0) return about + (min >= 60 ? `${Math.floor(min/60)} h ${min%60} min` : `${min} min`);
+    } else {
+      const pages = Math.round(a.units);
+      if(pages > 0) return `${about}${pages} page${pages===1?"":"s"}`;
+    }
+    return "";
+  }
+  return a.pct > 0 ? `${a.pct}%` : "";
+}
 function renderCalendar(){
   const books = state.books;
   const byDate = {};
@@ -2070,7 +2100,7 @@ function renderCalendar(){
     const info = byDate[ui.calPicked];
     dayPanel = `<div class="card" style="margin-top:16px;">
       <div style="font-weight:700;margin-bottom:6px;">${fmtDate(ui.calPicked)}</div>
-      ${kinds.map(([k,label,color]) => info[k].map(b=>`<div style="font-size:12.5px;margin-bottom:3px;"><span class="dot" style="background:${color};margin-right:6px;"></span>${label} <b>${esc(b.title)}</b></div>`).join("")).join("")}
+      ${kinds.map(([k,label,color]) => info[k].map(b=>`<div style="font-size:12.5px;margin-bottom:3px;"><span class="dot" style="background:${color};margin-right:6px;"></span>${label} <b>${esc(b.title)}</b>${k==="read" && readAmountText(b, ui.calPicked) ? `, ${readAmountText(b, ui.calPicked)}` : ""}</div>`).join("")).join("")}
     </div>`;
   }
   return `
@@ -3031,6 +3061,7 @@ function saveBookFromForm(){
     dateStarted: document.getElementById("f-started").value,
     dateFinished: document.getElementById("f-finished").value,
     readDates: existing ? (existing.readDates || []) : [],
+    readAmounts: existing ? (existing.readAmounts || {}) : {},
     progressPercentUpdatedAt: existing ? (existing.progressPercentUpdatedAt || 0) : 0,
     pagesHours: document.getElementById("f-pages").value.trim(),
     language: document.getElementById("f-language").value,

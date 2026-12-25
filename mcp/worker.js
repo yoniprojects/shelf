@@ -97,10 +97,21 @@ function find(data, name, id) {
 }
 const patched = (raw, p) => ({ mapValue: { fields: { ...raw.mapValue.fields, ...enc(p).mapValue.fields } } });
 // Mirrors stampReading() in index.html
+function readPosition(b, total) {
+  const pct = Number(b?.progressPercent) || 0, page = Number(b?.progressPage) || 0;
+  const exact = (!pct && !page) || (page > 0 && Math.round(page / total * 100) === pct);
+  return { at: exact ? page : pct * total / 100, exact };
+}
 function stampReading(old, book) {
   const b = { ...book }, was = Number(old?.progressPercent) || 0, now = Number(b.progressPercent) || 0;
   if (b.status === "reading" && old?.status !== "reading" && !b.dateStarted) b.dateStarted = today();
-  if (was !== now) {
+  const total = Number(b.pagesHours) || 0;
+  const from = total && readPosition(old, total), to = total && readPosition(b, total);
+  const moved = total ? to.at - from.at : 0;
+  if (was !== now || Math.abs(moved) > 0.001) {
+    const before = b.readAmounts?.[today()] || { pct: 0, units: 0, approx: false };
+    b.readAmounts = { ...b.readAmounts, [today()]: { pct: before.pct + now - was, units: before.units + moved,
+      approx: before.approx || (!!total && !(from.exact && to.exact)) } };
     const days = new Set(b.readDates || []);
     if (old?.progressPercentUpdatedAt) days.add(new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(new Date(old.progressPercentUpdatedAt)));
     days.add(today());
@@ -218,7 +229,7 @@ const TOOLS = {
       if (p.status === "reading" && obj.status !== "reading")
         p.dueDate = (p.source || obj.source) === "Borrowed" ? plusDays(today(), 14) : "";
       const after = stampReading(obj, { ...obj, ...p });
-      for (const k of ["dateStarted", "readDates", "progressPercentUpdatedAt"]) if (after[k] !== obj[k]) p[k] = after[k];
+      for (const k of ["dateStarted", "readDates", "readAmounts", "progressPercentUpdatedAt"]) if (after[k] !== obj[k]) p[k] = after[k];
       set("books", id, patched(raw, p));
       return { result: { ...obj, ...p }, label: `update ${obj.title}` }; }) },
   add_to_wishlist: { d: "Add a book to the wishlist. Title, author, pages (pagesHours), genre, sub-genre, description and cover image URL are all required: look them up or ask, never leave them out. wantFormat is 'Want to read as': 'book' = physical/digital, 'audio' = audiobook, '' = either.",
