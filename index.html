@@ -2039,7 +2039,9 @@ function readAmountText(b, day){
   if(!a) return "";
   const about = a.approx ? "about " : "";
   if(Number(b.pagesHours) > 0){
-    if(b.format === "Audio"){
+    // Some audiobooks have a page count saved as their length. No audiobook runs
+    // over 100 hours, so a bigger number means pages.
+    if(b.format === "Audio" && Number(b.pagesHours) <= 100){
       const min = Math.round(a.units * 60);
       if(min > 0) return about + (min >= 60 ? `${Math.floor(min/60)} h ${min%60} min` : `${min} min`);
     } else {
